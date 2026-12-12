@@ -8,7 +8,7 @@
 <title>For Archii</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600&family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
 <style>
 :root {
   --wine-deep: #26131d;
@@ -87,16 +87,9 @@ body.light-page .brand {
   text-shadow: none;
 }
 
-/* Hidden offscreen Spotify audio host */
-#spotify-audio-host {
-  position: fixed !important;
-  left: -10000px !important;
-  top: 0 !important;
-  width: 320px !important;
-  height: 152px !important;
-  opacity: 0.001 !important;
-  pointer-events: none !important;
-  overflow: hidden !important;
+/* Hidden native audio element */
+#bgAudio {
+  display: none;
 }
 
 /* =========================================================
@@ -859,12 +852,13 @@ body.light-page .brand {
 
 .polaroid-caption {
   position: absolute;
-  bottom: 11px;
+  bottom: 9px;
   left: 8px;
   right: 8px;
   text-align: center;
-  color: #a6777e;
-  font: italic 17px var(--serif);
+  color: #9e6d75;
+  font: 600 20px 'Caveat', var(--serif);
+  letter-spacing: 0.02em;
 }
 
 .scrap-copy {
@@ -1083,8 +1077,8 @@ body.light-page .brand {
   }
 
   .polaroid-caption {
-    font-size: 13px;
-    bottom: 6px;
+    font-size: 16px;
+    bottom: 5px;
   }
 
   .end-note {
@@ -1744,53 +1738,101 @@ body.light-page .brand {
   });
 
   /* =========================================================
-     5. SILENT OFFSCREEN SPOTIFY IFRAME API
+     5. NATIVE HTML5 AUDIO (song.mp3) WITH SMOOTH FADE-IN
      ========================================================= */
-  let embedController = null;
-  let playRequested = false;
-  let isPlaying = false;
+  const bgAudio = document.getElementById('bgAudio');
+  const TARGET_VOLUME = 0.78;
+  const FADE_MS = 2200;
+  let audioStarted = false;
+  let pausedByVisibility = false;
+  let fadeRaf = null;
 
-  function requestSongPlayback() {
-    playRequested = true;
-    if (!embedController || isPlaying) return;
-    try {
-      const res = embedController.play();
-      if (res && typeof res.then === 'function') {
-        res.then(() => { isPlaying = true; }).catch(() => {});
+  function fadeInAudio(duration = FADE_MS) {
+    if (!bgAudio) return;
+    if (fadeRaf) cancelAnimationFrame(fadeRaf);
+    const startTime = performance.now();
+    bgAudio.volume = 0;
+
+    function step(now) {
+      const progress = Math.min(1, (now - startTime) / duration);
+      // Smooth ease-out curve
+      const eased = 1 - Math.pow(1 - progress, 2);
+      bgAudio.volume = Math.min(TARGET_VOLUME, eased * TARGET_VOLUME);
+      if (progress < 1 && !bgAudio.paused) {
+        fadeRaf = requestAnimationFrame(step);
+      } else {
+        fadeRaf = null;
       }
-    } catch (_) {}
+    }
+    fadeRaf = requestAnimationFrame(step);
   }
 
-  beginButton.addEventListener('click', requestSongPlayback);
-  document.addEventListener('pointerdown', requestSongPlayback, { once: true, capture: true });
-  document.addEventListener('keydown', requestSongPlayback, { once: true, capture: true });
-  window.addEventListener('load', () => setTimeout(requestSongPlayback, 700), { once: true });
+  function removeGestureListeners() {
+    beginButton.removeEventListener('click', attemptPlay);
+    document.removeEventListener('pointerdown', attemptPlay, true);
+    document.removeEventListener('touchstart', attemptPlay, true);
+    document.removeEventListener('keydown', attemptPlay, true);
+  }
 
-  window.onSpotifyIframeApiReady = IFrameAPI => {
-    const host = document.getElementById('spotify-audio-host');
-    if (!host || !IFrameAPI || typeof IFrameAPI.createController !== 'function') return;
-    const options = {
-      width: '320',
-      height: '152',
-      uri: 'spotify:track:2X34eMYfTRE3mY2BOUCdkl'
-    };
-    IFrameAPI.createController(host, options, controller => {
-      embedController = controller;
-      controller.addListener('playback_started', () => { isPlaying = true; });
-      controller.addListener('playback_paused', () => { isPlaying = false; });
-      controller.addListener('ready', () => {
-        if (playRequested) requestSongPlayback();
-      });
-      if (playRequested) requestSongPlayback();
-    });
-  };
+  function attemptPlay() {
+    if (!bgAudio || audioStarted) return;
+    try {
+      bgAudio.volume = 0;
+      const playPromise = bgAudio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise.then(() => {
+          audioStarted = true;
+          fadeInAudio(FADE_MS);
+          removeGestureListeners();
+        }).catch(() => {
+          // Autoplay blocked; keep gesture listeners active for the next tap/click
+        });
+      } else {
+        audioStarted = true;
+        fadeInAudio(FADE_MS);
+        removeGestureListeners();
+      }
+    } catch (_) {
+      // Keep listeners active to retry on next interaction
+    }
+  }
+
+  // Try on load, and attach reliable gesture triggers
+  window.addEventListener('load', attemptPlay, { once: true });
+  beginButton.addEventListener('click', attemptPlay);
+  document.addEventListener('pointerdown', attemptPlay, true);
+  document.addEventListener('touchstart', attemptPlay, true);
+  document.addEventListener('keydown', attemptPlay, true);
+
+  // Pause cleanly when switching tabs/apps, resume with a gentle fade on return
+  document.addEventListener('visibilitychange', () => {
+    if (!bgAudio || !audioStarted) return;
+    if (document.hidden) {
+      if (!bgAudio.paused) {
+        pausedByVisibility = true;
+        if (fadeRaf) cancelAnimationFrame(fadeRaf);
+        bgAudio.pause();
+      }
+    } else if (pausedByVisibility) {
+      pausedByVisibility = false;
+      bgAudio.volume = 0;
+      const resumePromise = bgAudio.play();
+      if (resumePromise && typeof resumePromise.then === 'function') {
+        resumePromise.then(() => fadeInAudio(1400)).catch(() => {});
+      } else {
+        fadeInAudio(1400);
+      }
+    }
+  });
 
   // Initialize accessibility & UI state
   stages.forEach((stage, i) => stage.setAttribute('aria-hidden', i === 0 ? 'false' : 'true'));
   updateUI();
 })();
 </script>
-<div id="spotify-audio-host" aria-hidden="true"></div>
-<script src="https://open.spotify.com/embed/iframe-api/v1" async></script>
+<audio id="bgAudio" loop preload="auto" playsinline aria-hidden="true">
+  <source src="song.mp3" type="audio/mpeg">
+  <source src="./song.mp3" type="audio/mpeg">
+</audio>
 </body>
 </html>
